@@ -1169,6 +1169,123 @@ test("client checkout failure events send payment alert email", async () => {
   assert.equal((await pollResponse.json()).fulfillmentStatus, "cancelled");
 });
 
+test("external_settlement_pending_timeout suppresses critical alert for abandoned unpaid open session without payment intent", async () => {
+  const deviceId = "99999999-0000-4000-8000-000000000021";
+  const apiToken = await registerDeviceApiToken({ deviceId });
+  const sessionId = "cs_open_unpaid_timeout";
+
+  configureStripeStubs({
+    retrieveSession: async () => ({
+      id: sessionId,
+      status: "open",
+      payment_status: "unpaid",
+      payment_intent: null,
+      mode: "payment",
+      amount_total: 5000,
+      currency: "usd",
+      metadata: {
+        deviceId,
+        packId: "PRO",
+      },
+    }),
+  });
+
+  await withPaymentAlertEmailStub(async (sent) => {
+    const response = await apiRequest("/payments/checkout-event", {
+      method: "POST",
+      headers: authHeaders(apiToken, {
+        "content-type": "application/json",
+        "X-Stage5-App-Version": "1.36.0",
+      }),
+      body: JSON.stringify({
+        sessionId,
+        eventType: "external_settlement_pending_timeout",
+        mode: "credits",
+        packId: "PRO",
+      }),
+    });
+
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), {
+      ok: true,
+      suppressed: "unpaid_open_session",
+    });
+    assert.equal(sent.length, 0);
+  });
+});
+
+test("external_settlement_pending_timeout still sends critical alert when payment was attempted or paid", async () => {
+  const deviceId = "99999999-0000-4000-8000-000000000022";
+  const apiToken = await registerDeviceApiToken({ deviceId });
+  const attemptedSessionId = "cs_attempted_timeout";
+  const paidSessionId = "cs_paid_timeout";
+
+  configureStripeStubs({
+    retrieveSession: async (id) =>
+      id === paidSessionId
+        ? {
+            id: paidSessionId,
+            status: "complete",
+            payment_status: "paid",
+            payment_intent: "pi_paid_timeout",
+            mode: "payment",
+            amount_total: 5000,
+            currency: "usd",
+            metadata: { deviceId, packId: "PRO" },
+          }
+        : {
+            id: attemptedSessionId,
+            status: "open",
+            payment_status: "unpaid",
+            payment_intent: "pi_attempted_timeout",
+            mode: "payment",
+            amount_total: 5000,
+            currency: "usd",
+            metadata: { deviceId, packId: "PRO" },
+          },
+  });
+
+  await withPaymentAlertEmailStub(async (sent) => {
+    const attemptedRes = await apiRequest("/payments/checkout-event", {
+      method: "POST",
+      headers: authHeaders(apiToken, {
+        "content-type": "application/json",
+        "X-Stage5-App-Version": "1.36.0",
+      }),
+      body: JSON.stringify({
+        sessionId: attemptedSessionId,
+        eventType: "external_settlement_pending_timeout",
+        mode: "credits",
+        packId: "PRO",
+      }),
+    });
+    assert.equal(attemptedRes.status, 200);
+    assert.deepEqual(await attemptedRes.json(), { ok: true });
+
+    const paidRes = await apiRequest("/payments/checkout-event", {
+      method: "POST",
+      headers: authHeaders(apiToken, {
+        "content-type": "application/json",
+        "X-Stage5-App-Version": "1.36.0",
+      }),
+      body: JSON.stringify({
+        sessionId: paidSessionId,
+        eventType: "external_settlement_pending_timeout",
+        mode: "credits",
+        packId: "PRO",
+      }),
+    });
+    assert.equal(paidRes.status, 200);
+    assert.deepEqual(await paidRes.json(), { ok: true });
+
+    assert.equal(sent.length, 2);
+    assert.match(sent[0].body.content[0].value, /Severity:\s*critical/i);
+    assert.match(sent[0].body.content[0].value, /pi_attempted_timeout/);
+    assert.match(sent[1].body.content[0].value, /Severity:\s*critical/i);
+    assert.match(sent[1].body.content[0].value, /pi_paid_timeout/);
+  });
+});
+
 test("Stripe payment failures send payment alert email", async () => {
   const deviceId = "aaaaaaaa-0000-4000-8000-000000000001";
 

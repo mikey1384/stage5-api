@@ -904,6 +904,22 @@ router.post("/checkout-event", async (c) => {
       if (analyticsResult === "queued") flushAnalyticsInBackground(c);
     }
 
+    const paymentIntentId =
+      typeof session.payment_intent === "string"
+        ? session.payment_intent
+        : session.payment_intent?.id ?? null;
+    if (
+      event.eventType === "external_settlement_pending_timeout" &&
+      session.status === "open" &&
+      session.payment_status === "unpaid" &&
+      !paymentIntentId
+    ) {
+      console.log(
+        `[payments/checkout-event] Suppressing critical alert for unpaid open session ${session.id} (${event.eventType})`,
+      );
+      return c.json({ ok: true, suppressed: "unpaid_open_session" });
+    }
+
     const isNewAlertEvent = await markEventProcessedIfNew({
       eventId: dedupeKey,
       eventType: `checkout_client.${event.eventType}`,
